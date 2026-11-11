@@ -27,6 +27,7 @@ public static class ImportParser
             var fileDirection = defaults.Direction ?? "";
             int? fileGrade = defaults.Grade;
             var fileOlympiad = defaults.Olympiad ?? "";
+            var fileLevel = Difficulty.Unset;
 
             if (root.ValueKind == JsonValueKind.Array)
             {
@@ -40,6 +41,11 @@ public static class ImportParser
                     fileGrade = parsedGrade;
                 if (TryProp(root, out var olympiadElement, "olympiad") && olympiadElement.ValueKind == JsonValueKind.String)
                     fileOlympiad = olympiadElement.GetString() ?? fileOlympiad;
+                if (TryProp(root, out var levelElement, "level", "difficulty"))
+                {
+                    if (!Difficulty.TryRead(levelElement, out fileLevel))
+                        throw new GateException("Уровень должен быть 1, 2 или 3.");
+                }
                 if (!TryProp(root, out problems, "problems") || problems.ValueKind != JsonValueKind.Array)
                     throw new GateException("В файле нет списка problems.");
             }
@@ -52,7 +58,7 @@ public static class ImportParser
             var index = 1;
             foreach (var item in problems.EnumerateArray())
             {
-                rows.Add(ReadRow(item, index, fileDirection, fileGrade, fileOlympiad));
+                rows.Add(ReadRow(item, index, fileDirection, fileGrade, fileOlympiad, fileLevel));
                 index++;
             }
 
@@ -60,7 +66,7 @@ public static class ImportParser
         }
     }
 
-    private static ImportRow ReadRow(JsonElement item, int index, string fileDirection, int? fileGrade, string fileOlympiad)
+    private static ImportRow ReadRow(JsonElement item, int index, string fileDirection, int? fileGrade, string fileOlympiad, int fileLevel)
     {
         var row = new ImportRow { Index = index };
         if (item.ValueKind != JsonValueKind.Object)
@@ -86,6 +92,10 @@ public static class ImportParser
             row.Grade = ownGrade;
         else if (fileGrade is int fallback)
             row.Grade = fallback;
+        if (TryProp(item, out var levelElement, "level", "difficulty"))
+            row.Level = Difficulty.TryRead(levelElement, out var ownLevel) ? ownLevel : -1;
+        else
+            row.Level = fileLevel;
 
         var error = Validate(row, fileGrade is null && row.Grade == 0);
         if (error != null)
@@ -107,6 +117,8 @@ public static class ImportParser
             return "Не указано направление.";
         if (gradeMissing || row.Grade is < 1 or > 11)
             return "Класс должен быть от 1 до 11.";
+        if (row.Level is < Difficulty.Unset or > Difficulty.Hard)
+            return "Уровень должен быть 1, 2 или 3.";
         if (AnswerMatch.Matches(row.Hint, row.Answers))
             return "Подсказка совпадает с ответом.";
         return null;

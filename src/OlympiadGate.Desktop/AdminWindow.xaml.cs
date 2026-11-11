@@ -154,6 +154,10 @@ public partial class AdminWindow : Window
         DirectionBox.Text = account.Direction;
         OlympiadBox.Text = account.Olympiad;
         GoalBox.Text = account.DailyGoal.ToString();
+        EasyBox.Text = account.EasyPerDay.ToString();
+        MediumBox.Text = account.MediumPerDay.ToString();
+        HardBox.Text = account.HardPerDay.ToString();
+        WrongBox.Text = account.WrongLimit.ToString();
         WarnBox.Text = account.WarnBelow.ToString();
         StockText.Text = string.IsNullOrWhiteSpace(account.Direction)
             ? ""
@@ -169,6 +173,10 @@ public partial class AdminWindow : Window
         var olympiad = OlympiadBox.Text.Trim();
         var grade = GradeBox.SelectedItem is int selectedGrade ? selectedGrade : 5;
         var goal = ReadInt(GoalBox.Text, 3);
+        var easy = ReadInt(EasyBox.Text, 0);
+        var medium = ReadInt(MediumBox.Text, 0);
+        var hard = ReadInt(HardBox.Text, 0);
+        var wrong = ReadInt(WrongBox.Text, 0);
         var warn = ReadInt(WarnBox.Text, 0);
         var enabled = LockBox.IsChecked == true && !_selected.IsAdministrator;
         var changed = !string.Equals(_selected.Direction, direction, StringComparison.CurrentCultureIgnoreCase)
@@ -235,6 +243,10 @@ public partial class AdminWindow : Window
                 Direction = direction,
                 Olympiad = olympiad,
                 DailyGoal = goal,
+                EasyPerDay = easy,
+                MediumPerDay = medium,
+                HardPerDay = hard,
+                WrongLimit = wrong,
                 WarnBelow = warn
             });
             await ReloadAsync();
@@ -349,6 +361,7 @@ public partial class AdminWindow : Window
         SolutionBox.Text = problem.Solution;
         ProblemDirectionBox.Text = problem.Direction;
         ProblemGradeBox.SelectedItem = problem.Grade;
+        SelectLevel(problem.Level);
         ProblemOlympiadBox.Text = problem.Olympiad;
         NoteBox.Text = problem.Note;
     }
@@ -366,6 +379,7 @@ public partial class AdminWindow : Window
                 Answers = SplitAnswers(AnswersBox.Text),
                 Direction = ProblemDirectionBox.Text,
                 Grade = ProblemGradeBox.SelectedItem is int grade ? grade : 5,
+                Level = SelectedLevel(),
                 Olympiad = ProblemOlympiadBox.Text,
                 Note = NoteBox.Text,
                 Hint = HintBox.Text,
@@ -511,6 +525,26 @@ public partial class AdminWindow : Window
         using var reader = new StreamReader(stream);
         GuideRenderer.Fill(HelpHost, reader.ReadToEnd());
     }
+
+    private void SelectLevel(int level)
+    {
+        foreach (var item in LevelBox.Items)
+        {
+            if (item is ComboBoxItem combo && combo.Tag is string tag && tag == level.ToString(CultureInfo.InvariantCulture))
+            {
+                LevelBox.SelectedItem = combo;
+                return;
+            }
+        }
+
+        LevelBox.SelectedIndex = 0;
+    }
+
+    private int SelectedLevel() =>
+        LevelBox.SelectedItem is ComboBoxItem { Tag: string tag } &&
+        int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var level)
+            ? level
+            : 0;
 
     private static int ReadInt(string text, int fallback) =>
         int.TryParse(text.Trim(), out var value) ? value : fallback;

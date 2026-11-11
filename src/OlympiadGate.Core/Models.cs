@@ -9,6 +9,10 @@ public sealed class AccountSettings
     public string Direction { get; set; } = "";
     public string Olympiad { get; set; } = "";
     public int DailyGoal { get; set; } = 3;
+    public int EasyPerDay { get; set; }
+    public int MediumPerDay { get; set; }
+    public int HardPerDay { get; set; }
+    public int WrongLimit { get; set; }
     public int WarnBelow { get; set; }
     public bool IsAdministrator { get; set; }
     public int Remaining { get; set; }
@@ -26,8 +30,18 @@ public sealed class ProblemRecord
     public string Note { get; set; } = "";
     public string Hint { get; set; } = "";
     public string Solution { get; set; } = "";
+    public int Level { get; set; }
 
     public string AnswersText => string.Join(Environment.NewLine, Answers);
+
+    public string LevelText
+    {
+        get
+        {
+            var caption = Difficulty.Caption(Level);
+            return caption.Length == 0 ? "" : " · " + caption;
+        }
+    }
 
     public string StatementPreview
     {
@@ -65,6 +79,8 @@ public sealed class SubmitResult
     public bool Correct { get; set; }
     public bool ProblemMissing { get; set; }
     public bool Unlocked { get; set; }
+    public bool Replaced { get; set; }
+    public string Notice { get; set; } = "";
     public int SolvedToday { get; set; }
     public int DailyGoal { get; set; }
     public TaskView? Next { get; set; }
@@ -96,12 +112,15 @@ public sealed class ImportRow
     public string Note { get; set; } = "";
     public string Hint { get; set; } = "";
     public string Solution { get; set; } = "";
+    public int Level { get; set; }
     public string Status { get; set; } = "ready";
     public string Message { get; set; } = "";
 
     public string HintMark => string.IsNullOrWhiteSpace(Hint) ? "" : "есть";
 
     public string SolutionMark => string.IsNullOrWhiteSpace(Solution) ? "" : "есть";
+
+    public string LevelText => Difficulty.Caption(Level);
 
     public string AnswersText => string.Join("; ", Answers);
 
@@ -165,6 +184,7 @@ public sealed class SaveProblemRequest
     public string Note { get; set; } = "";
     public string Hint { get; set; } = "";
     public string Solution { get; set; } = "";
+    public int Level { get; set; }
 }
 
 public sealed class SubmitRequest

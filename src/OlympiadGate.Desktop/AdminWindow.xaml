@@ -86,6 +86,25 @@
                                 <TextBox x:Name="OlympiadBox"/>
                                 <TextBlock Text="Задач в день" Style="{StaticResource FieldLabel}"/>
                                 <TextBox x:Name="GoalBox"/>
+                                <TextBlock Text="Состав дня по уровням" Style="{StaticResource FieldLabel}"/>
+                                <TextBlock Text="Сколько лёгких, средних и тяжёлых задач входит в день. Сумма равна числу задач в день. Нули во всех трёх полях оставляют любые задачи." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <StackPanel Width="88" Margin="0,0,8,0">
+                                        <TextBlock Text="Лёгких" Foreground="#5E6A66" FontSize="12"/>
+                                        <TextBox x:Name="EasyBox"/>
+                                    </StackPanel>
+                                    <StackPanel Width="88" Margin="0,0,8,0">
+                                        <TextBlock Text="Средних" Foreground="#5E6A66" FontSize="12"/>
+                                        <TextBox x:Name="MediumBox"/>
+                                    </StackPanel>
+                                    <StackPanel Width="88">
+                                        <TextBlock Text="Тяжёлых" Foreground="#5E6A66" FontSize="12"/>
+                                        <TextBox x:Name="HardBox"/>
+                                    </StackPanel>
+                                </StackPanel>
+                                <TextBlock Text="Неверных ответов до смены задачи" Style="{StaticResource FieldLabel}"/>
+                                <TextBlock Text="Задача сменится, когда неверных ответов станет больше этого числа. 0 — не менять. Новая задача того же уровня, если такие ещё есть. Пропущенная остаётся нерешённой и может выпасть в другой день." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <TextBox x:Name="WrongBox"/>
                                 <TextBlock Text="Предупредить, когда нерешённых меньше. 0 — две дневные нормы" Style="{StaticResource FieldLabel}"/>
                                 <TextBox x:Name="WarnBox"/>
                                 <TextBlock x:Name="StockText" Margin="0,14,0,0" TextWrapping="Wrap"/>
@@ -141,7 +160,10 @@
                                         </TextBlock>
                                         <StackPanel>
                                             <TextBlock Text="{Binding StatementPreview}" TextWrapping="Wrap"/>
-                                            <TextBlock Text="{Binding Direction}" Foreground="#5E6A66" FontSize="12"/>
+                                            <TextBlock Foreground="#5E6A66" FontSize="12">
+                                                <Run Text="{Binding Direction, Mode=OneWay}"/>
+                                                <Run Text="{Binding LevelText, Mode=OneWay}"/>
+                                            </TextBlock>
                                         </StackPanel>
                                     </DockPanel>
                                 </DataTemplate>
@@ -166,6 +188,13 @@
                                 <ComboBox x:Name="ProblemDirectionBox" IsEditable="True"/>
                                 <TextBlock Text="Класс" Style="{StaticResource FieldLabel}"/>
                                 <ComboBox x:Name="ProblemGradeBox"/>
+                                <TextBlock Text="Уровень" Style="{StaticResource FieldLabel}"/>
+                                <ComboBox x:Name="LevelBox" SelectedIndex="0">
+                                    <ComboBoxItem Content="Не задан" Tag="0"/>
+                                    <ComboBoxItem Content="Лёгкая" Tag="1"/>
+                                    <ComboBoxItem Content="Средняя" Tag="2"/>
+                                    <ComboBoxItem Content="Тяжёлая" Tag="3"/>
+                                </ComboBox>
                                 <TextBlock Text="Олимпиада" Style="{StaticResource FieldLabel}"/>
                                 <TextBox x:Name="ProblemOlympiadBox"/>
                                 <TextBlock Text="Пометка администратора" Style="{StaticResource FieldLabel}"/>

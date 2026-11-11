@@ -278,6 +278,7 @@ public sealed class CatalogTests : IDisposable
         Assert.Equal("Старая", problem.Statement);
         Assert.Equal("", problem.Hint);
         Assert.Equal("", problem.Solution);
+        Assert.Equal(0, problem.Level);
         catalog.SaveProblem(new SaveProblemRequest
         {
             Id = problem.Id,
@@ -291,6 +292,213 @@ public sealed class CatalogTests : IDisposable
         var saved = catalog.ListProblems().Single();
         Assert.Equal("Посмотри на условие ещё раз.", saved.Hint);
         Assert.Equal("Ответ уже был единицей.", saved.Solution);
+    }
+
+    [Fact]
+    public void Daily_mix_issues_one_easy_then_medium_then_hard()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 3, easy: 1, medium: 1, hard: 1));
+        catalog.SaveProblem(Problem("Ещё одна лёгкая", ["9"], "Математика", level: Difficulty.Easy));
+        catalog.SaveProblem(Problem("Тяжёлая задача", ["3"], "Математика", level: Difficulty.Hard));
+        catalog.SaveProblem(Problem("Средняя задача", ["2"], "Математика", level: Difficulty.Medium));
+        catalog.SaveProblem(Problem("Лёгкая задача", ["1"], "Математика", level: Difficulty.Easy));
+
+        var easy = catalog.NextProblem("S-1");
+        Assert.Equal(Difficulty.Easy, LevelOf(catalog, easy!.Id));
+        var medium = catalog.Submit("S-1", easy.Id, AnswerOf(catalog, easy.Id)).Next;
+        Assert.Equal("Средняя задача", medium!.Statement);
+        var hard = catalog.Submit("S-1", medium.Id, AnswerOf(catalog, medium.Id)).Next;
+        Assert.Equal("Тяжёлая задача", hard!.Statement);
+        var done = catalog.Submit("S-1", hard.Id, AnswerOf(catalog, hard.Id));
+        Assert.True(done.Unlocked);
+        Assert.Null(done.Next);
+    }
+
+    [Fact]
+    public void Missing_hard_problem_is_replaced_by_the_nearest_medium()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, hard: 1));
+        catalog.SaveProblem(Problem("Лёгкая задача", ["1"], "Математика", level: Difficulty.Easy));
+        catalog.SaveProblem(Problem("Средняя задача", ["2"], "Математика", level: Difficulty.Medium));
+
+        var task = catalog.NextProblem("S-1");
+        Assert.Equal(Difficulty.Medium, LevelOf(catalog, task!.Id));
+        var done = catalog.Submit("S-1", task.Id, AnswerOf(catalog, task.Id));
+        Assert.True(done.Unlocked);
+        Assert.Null(done.Next);
+    }
+
+    [Fact]
+    public void Finished_day_uses_a_medium_problem_when_hard_ones_are_gone()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 3, easy: 1, medium: 1, hard: 1));
+        catalog.SaveProblem(Problem("Лёгкая задача", ["1"], "Математика", level: Difficulty.Easy));
+        catalog.SaveProblem(Problem("Средняя задача", ["2"], "Математика", level: Difficulty.Medium));
+        catalog.SaveProblem(Problem("Ещё средняя", ["4"], "Математика", level: Difficulty.Medium));
+
+        var easy = catalog.NextProblem("S-1")!;
+        var medium = catalog.Submit("S-1", easy.Id, AnswerOf(catalog, easy.Id)).Next!;
+        var replacement = catalog.Submit("S-1", medium.Id, AnswerOf(catalog, medium.Id)).Next!;
+        Assert.Equal(Difficulty.Medium, LevelOf(catalog, replacement.Id));
+        var done = catalog.Submit("S-1", replacement.Id, AnswerOf(catalog, replacement.Id));
+        Assert.True(done.Unlocked);
+    }
+
+    [Fact]
+    public void Empty_planned_level_is_skipped_until_that_level_exists()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 2, easy: 1, hard: 1));
+        catalog.SaveProblem(Problem("Только тяжёлая", ["3"], "Математика", level: Difficulty.Hard));
+
+        var first = catalog.NextProblem("S-1");
+        Assert.Equal("Только тяжёлая", first!.Statement);
+        var stuck = catalog.Submit("S-1", first.Id, AnswerOf(catalog, first.Id));
+        Assert.False(stuck.Unlocked);
+        Assert.Null(stuck.Next);
+    }
+
+    [Fact]
+    public void Level_counts_must_add_up_to_the_daily_goal()
+    {
+        using var catalog = Open();
+        var error = Assert.Throws<GateException>(() =>
+            catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 3, easy: 1, medium: 1)));
+        Assert.Contains("вместе", error.Message);
+    }
+
+    [Fact]
+    public void Import_stores_the_problem_level()
+    {
+        using var catalog = Open();
+        const string json = """
+            {
+              "direction": "Математика",
+              "grade": 4,
+              "olympiad": "Winkid",
+              "problems": [
+                {
+                  "statement": "Лёгкий пример",
+                  "answers": ["1"],
+                  "hint": "Сложи.",
+                  "solution": "Один.",
+                  "level": 1
+                },
+                {
+                  "statement": "Плохой уровень",
+                  "answers": ["1"],
+                  "hint": "Сложи.",
+                  "solution": "Один.",
+                  "level": 9
+                }
+              ]
+            }
+            """;
+
+        var preview = catalog.PreviewImport(json, new ImportDefaults());
+        Assert.Equal(1, preview.Ready);
+        Assert.Equal(1, preview.Errors);
+        Assert.Equal("лёгкая", preview.Rows[0].LevelText);
+        catalog.CommitImport(json, new ImportDefaults(), updateDuplicates: false);
+        Assert.Equal(Difficulty.Easy, catalog.ListProblems().Single().Level);
+    }
+
+    [Fact]
+    public void Older_account_row_has_no_daily_mix()
+    {
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = _database }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE Accounts (
+                    Sid TEXT PRIMARY KEY,
+                    Username TEXT NOT NULL,
+                    LockEnabled INTEGER NOT NULL,
+                    Grade INTEGER NOT NULL,
+                    Direction TEXT NOT NULL,
+                    Olympiad TEXT NOT NULL,
+                    DailyGoal INTEGER NOT NULL,
+                    WarnBelow INTEGER NOT NULL
+                );
+                INSERT INTO Accounts(Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow)
+                VALUES('S-1', 'Ученик', 1, 4, 'Математика', '', 3, 0);
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        using var catalog = Open();
+        var account = catalog.ListAccounts().Single();
+        Assert.Equal(0, account.EasyPerDay);
+        Assert.Equal(0, account.MediumPerDay);
+        Assert.Equal(0, account.HardPerDay);
+        Assert.Equal(0, account.WrongLimit);
+    }
+
+    [Fact]
+    public void Too_many_wrong_answers_replace_the_task_and_keep_it_for_another_day()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 2, wrongLimit: 2));
+        catalog.SaveProblem(Problem("Лёгкая первая", ["1"], "Математика", level: Difficulty.Easy));
+        var first = catalog.NextProblem("S-1")!;
+        catalog.SaveProblem(Problem("Лёгкая вторая", ["2"], "Математика", level: Difficulty.Easy));
+        catalog.SaveProblem(Problem("Средняя задача", ["3"], "Математика", level: Difficulty.Medium));
+
+        var stay = catalog.Submit("S-1", first.Id, "нет");
+        Assert.False(stay.Replaced);
+        Assert.Null(stay.Next);
+        stay = catalog.Submit("S-1", first.Id, "нет");
+        Assert.False(stay.Replaced);
+
+        var replaced = catalog.Submit("S-1", first.Id, "нет");
+        Assert.True(replaced.Replaced);
+        Assert.Contains("сменилась", replaced.Notice);
+        Assert.Equal("Лёгкая вторая", replaced.Next!.Statement);
+
+        var medium = catalog.Submit("S-1", replaced.Next.Id, AnswerOf(catalog, replaced.Next.Id)).Next;
+        Assert.Equal("Средняя задача", medium!.Statement);
+        Assert.True(catalog.Submit("S-1", medium.Id, AnswerOf(catalog, medium.Id)).Unlocked);
+
+        _now = _now.AddDays(1);
+        Assert.Equal(first.Id, catalog.NextProblem("S-1")!.Id);
+    }
+
+    [Fact]
+    public void Wrong_answers_do_not_replace_the_task_when_the_limit_is_off()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1));
+        catalog.SaveProblem(Problem("Единственная", ["1"], "Математика", level: Difficulty.Easy));
+        catalog.SaveProblem(Problem("Другая", ["2"], "Математика", level: Difficulty.Easy));
+        var task = catalog.NextProblem("S-1")!;
+        for (var attempt = 0; attempt < 4; attempt++)
+        {
+            var result = catalog.Submit("S-1", task.Id, "нет");
+            Assert.False(result.Correct);
+            Assert.False(result.Replaced);
+            Assert.False(result.ProblemMissing);
+        }
+    }
+
+    [Fact]
+    public void Clearing_today_returns_a_skipped_problem()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 1));
+        catalog.SaveProblem(Problem("Одна задача", ["1"], "Математика", level: Difficulty.Easy));
+        var task = catalog.NextProblem("S-1")!;
+        catalog.Submit("S-1", task.Id, "нет");
+        var replaced = catalog.Submit("S-1", task.Id, "нет");
+        Assert.True(replaced.Replaced);
+        Assert.Null(replaced.Next);
+        Assert.Null(catalog.NextProblem("S-1"));
+
+        catalog.ClearProgress("S-1", todayOnly: true);
+        Assert.Equal(task.Id, catalog.NextProblem("S-1")!.Id);
     }
 
     [Fact]
@@ -312,24 +520,32 @@ public sealed class CatalogTests : IDisposable
     private static string AnswerOf(GateCatalog catalog, long id) =>
         catalog.ListProblems().Single(problem => problem.Id == id).Answers[0];
 
+    private static int LevelOf(GateCatalog catalog, long id) =>
+        catalog.ListProblems().Single(problem => problem.Id == id).Level;
+
     private GateCatalog Open() => new(_database, () => _now);
 
-    private static AccountSettings Account(string sid, string name, string direction, int goal) => new()
+    private static AccountSettings Account(string sid, string name, string direction, int goal, int easy = 0, int medium = 0, int hard = 0, int wrongLimit = 0) => new()
     {
         Sid = sid,
         Username = name,
         LockEnabled = true,
         Grade = 5,
         Direction = direction,
-        DailyGoal = goal
+        DailyGoal = goal,
+        EasyPerDay = easy,
+        MediumPerDay = medium,
+        HardPerDay = hard,
+        WrongLimit = wrongLimit
     };
 
-    private static SaveProblemRequest Problem(string statement, IEnumerable<string> answers, string direction) => new()
+    private static SaveProblemRequest Problem(string statement, IEnumerable<string> answers, string direction, int level = 0) => new()
     {
         Statement = statement,
         Answers = answers.ToList(),
         Direction = direction,
-        Grade = 5
+        Grade = 5,
+        Level = level
     };
 
     public void Dispose()

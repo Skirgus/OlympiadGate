@@ -49,6 +49,13 @@ public sealed class GateCatalog : IDisposable
                 throw new GateException("Класс должен быть от 1 до 11.");
             if (account.DailyGoal is < 1 or > 50)
                 throw new GateException("Число задач в день должно быть от 1 до 50.");
+            if (account.EasyPerDay is < 0 or > 50 || account.MediumPerDay is < 0 or > 50 || account.HardPerDay is < 0 or > 50)
+                throw new GateException("Число задач каждого уровня должно быть от 0 до 50.");
+            var planned = account.EasyPerDay + account.MediumPerDay + account.HardPerDay;
+            if (planned > 0 && planned != account.DailyGoal)
+                throw new GateException("Лёгких, средних и тяжёлых вместе должно быть столько, сколько задач в день.");
+            if (account.WrongLimit is < 0 or > 30)
+                throw new GateException("Число неверных ответов должно быть от 0 до 30.");
             if (account.WarnBelow is < 0 or > 500)
                 throw new GateException("Порог предупреждения должен быть от 0 до 500.");
 
@@ -63,8 +70,8 @@ public sealed class GateCatalog : IDisposable
 
             Execute(
                 """
-                INSERT INTO Accounts(Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow)
-                VALUES($sid, $username, $lock, $grade, $direction, $olympiad, $goal, $warn)
+                INSERT INTO Accounts(Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit, WarnBelow)
+                VALUES($sid, $username, $lock, $grade, $direction, $olympiad, $goal, $easy, $medium, $hard, $wrong, $warn)
                 ON CONFLICT(Sid) DO UPDATE SET
                     Username = excluded.Username,
                     LockEnabled = excluded.LockEnabled,
@@ -72,6 +79,10 @@ public sealed class GateCatalog : IDisposable
                     Direction = excluded.Direction,
                     Olympiad = excluded.Olympiad,
                     DailyGoal = excluded.DailyGoal,
+                    EasyPerDay = excluded.EasyPerDay,
+                    MediumPerDay = excluded.MediumPerDay,
+                    HardPerDay = excluded.HardPerDay,
+                    WrongLimit = excluded.WrongLimit,
                     WarnBelow = excluded.WarnBelow
                 """,
                 ("$sid", account.Sid.Trim()),
@@ -81,6 +92,10 @@ public sealed class GateCatalog : IDisposable
                 ("$direction", direction),
                 ("$olympiad", olympiad),
                 ("$goal", account.DailyGoal),
+                ("$easy", account.EasyPerDay),
+                ("$medium", account.MediumPerDay),
+                ("$hard", account.HardPerDay),
+                ("$wrong", account.WrongLimit),
                 ("$warn", account.WarnBelow));
         }
     }
@@ -115,7 +130,8 @@ public sealed class GateCatalog : IDisposable
             var note = request.Note?.Trim() ?? "";
             var hint = request.Hint?.Trim() ?? "";
             var solution = request.Solution?.Trim() ?? "";
-            ValidateProblem(statement, answers, direction, request.Grade, hint);
+            var level = request.Level;
+            ValidateProblem(statement, answers, direction, request.Grade, hint, level);
             direction = Canonical("direction", direction);
             if (olympiad.Length > 0)
                 olympiad = Canonical("olympiad", olympiad);
@@ -136,7 +152,7 @@ public sealed class GateCatalog : IDisposable
                     SET DirectionKey = $directionKey, Direction = $direction, Grade = $grade,
                         OlympiadKey = $olympiadKey, Olympiad = $olympiad, Statement = $statement,
                         StatementKey = $statementKey, AnswersJson = $answers, Note = $note,
-                        Hint = $hint, Solution = $solution
+                        Hint = $hint, Solution = $solution, Level = $level
                     WHERE Id = $id
                     """,
                     ("$directionKey", directionKey),
@@ -150,6 +166,7 @@ public sealed class GateCatalog : IDisposable
                     ("$note", note),
                     ("$hint", hint),
                     ("$solution", solution),
+                    ("$level", level),
                     ("$id", request.Id));
                 if (updated == 0)
                     throw new GateException("Задача не найдена.");
@@ -158,8 +175,8 @@ public sealed class GateCatalog : IDisposable
 
             Execute(
                 """
-                INSERT INTO Problems(DirectionKey, Direction, Grade, OlympiadKey, Olympiad, Statement, StatementKey, AnswersJson, Note, Hint, Solution, CreatedAt)
-                VALUES($directionKey, $direction, $grade, $olympiadKey, $olympiad, $statement, $statementKey, $answers, $note, $hint, $solution, $created)
+                INSERT INTO Problems(DirectionKey, Direction, Grade, OlympiadKey, Olympiad, Statement, StatementKey, AnswersJson, Note, Hint, Solution, Level, CreatedAt)
+                VALUES($directionKey, $direction, $grade, $olympiadKey, $olympiad, $statement, $statementKey, $answers, $note, $hint, $solution, $level, $created)
                 """,
                 ("$directionKey", directionKey),
                 ("$direction", direction),
@@ -172,6 +189,7 @@ public sealed class GateCatalog : IDisposable
                 ("$note", note),
                 ("$hint", hint),
                 ("$solution", solution),
+                ("$level", level),
                 ("$created", _now().ToString("o", CultureInfo.InvariantCulture)));
             return LastInsertId();
         }
@@ -282,7 +300,7 @@ public sealed class GateCatalog : IDisposable
             }
 
             if (!AnswerMatch.Matches(answer, problem.Answers))
-                return Progress(sid, account, correct: false, missing: false, unlocked: false, next: null);
+                return WrongAnswer(sid, account, problem);
 
             Execute(
                 "INSERT OR IGNORE INTO Solved(AccountSid, ProblemId, SolvedOn) VALUES($sid, $id, $day)",
@@ -333,10 +351,20 @@ public sealed class GateCatalog : IDisposable
                     "DELETE FROM DailyUnlock WHERE AccountSid = $sid AND Day = $day",
                     ("$sid", sid),
                     ("$day", TodayKey()));
+                Execute(
+                    "DELETE FROM Skipped WHERE AccountSid = $sid AND SkippedOn = $day",
+                    ("$sid", sid),
+                    ("$day", TodayKey()));
+                Execute(
+                    "DELETE FROM Attempts WHERE AccountSid = $sid AND AttemptOn = $day",
+                    ("$sid", sid),
+                    ("$day", TodayKey()));
             }
             else
             {
                 Execute("DELETE FROM DailyUnlock WHERE AccountSid = $sid", ("$sid", sid));
+                Execute("DELETE FROM Skipped WHERE AccountSid = $sid", ("$sid", sid));
+                Execute("DELETE FROM Attempts WHERE AccountSid = $sid", ("$sid", sid));
             }
 
             _issued.Remove(sid);
@@ -389,11 +417,12 @@ public sealed class GateCatalog : IDisposable
                     }
 
                     Execute(
-                        "UPDATE Problems SET AnswersJson = $answers, Note = $note, Hint = $hint, Solution = $solution WHERE Id = $id",
+                        "UPDATE Problems SET AnswersJson = $answers, Note = $note, Hint = $hint, Solution = $solution, Level = $level WHERE Id = $id",
                         ("$answers", answersJson),
                         ("$note", row.Note),
                         ("$hint", row.Hint),
                         ("$solution", row.Solution),
+                        ("$level", row.Level),
                         ("$id", id));
                     result.Updated++;
                     continue;
@@ -401,21 +430,22 @@ public sealed class GateCatalog : IDisposable
 
                 Execute(
                     """
-                    INSERT INTO Problems(DirectionKey, Direction, Grade, OlympiadKey, Olympiad, Statement, StatementKey, AnswersJson, Note, Hint, Solution, CreatedAt)
-                    VALUES($directionKey, $direction, $grade, $olympiadKey, $olympiad, $statement, $statementKey, $answers, $note, $hint, $solution, $created)
-                    """,
-                    ("$directionKey", directionKey),
-                    ("$direction", direction),
-                    ("$grade", row.Grade),
-                    ("$olympiadKey", olympiadKey),
-                    ("$olympiad", olympiad),
-                    ("$statement", row.Statement.Trim()),
-                    ("$statementKey", statementKey),
-                    ("$answers", answersJson),
-                    ("$note", row.Note),
-                    ("$hint", row.Hint),
-                    ("$solution", row.Solution),
-                    ("$created", _now().ToString("o", CultureInfo.InvariantCulture)));
+                INSERT INTO Problems(DirectionKey, Direction, Grade, OlympiadKey, Olympiad, Statement, StatementKey, AnswersJson, Note, Hint, Solution, Level, CreatedAt)
+                VALUES($directionKey, $direction, $grade, $olympiadKey, $olympiad, $statement, $statementKey, $answers, $note, $hint, $solution, $level, $created)
+                """,
+                ("$directionKey", directionKey),
+                ("$direction", direction),
+                ("$grade", row.Grade),
+                ("$olympiadKey", olympiadKey),
+                ("$olympiad", olympiad),
+                ("$statement", row.Statement.Trim()),
+                ("$statementKey", statementKey),
+                ("$answers", answersJson),
+                ("$note", row.Note),
+                ("$hint", row.Hint),
+                ("$solution", row.Solution),
+                ("$level", row.Level),
+                ("$created", _now().ToString("o", CultureInfo.InvariantCulture)));
                 result.AddedIds.Add(LastInsertId());
                 result.Added++;
             }
@@ -492,28 +522,106 @@ public sealed class GateCatalog : IDisposable
         };
     }
 
-    private TaskView? IssueNext(string sid, AccountSettings account)
+    private TaskView? IssueNext(string sid, AccountSettings account, int preferredLevel = 0)
+    {
+        if (preferredLevel is >= Difficulty.Easy and <= Difficulty.Hard)
+        {
+            foreach (var attempt in SubstituteLevels(preferredLevel))
+            {
+                var task = PickUnsolved(sid, account, attempt);
+                if (task != null)
+                    return task;
+            }
+
+            _issued.Remove(sid);
+            return null;
+        }
+
+        foreach (var level in CandidateLevels(sid, account))
+        {
+            foreach (var attempt in SubstituteLevels(level))
+            {
+                var task = PickUnsolved(sid, account, attempt);
+                if (task != null)
+                    return task;
+            }
+        }
+
+        _issued.Remove(sid);
+        return null;
+    }
+
+    private List<int> CandidateLevels(string sid, AccountSettings account)
+    {
+        if (account.EasyPerDay == 0 && account.MediumPerDay == 0 && account.HardPerDay == 0)
+            return [Difficulty.Unset];
+
+        var solved = CountSolvedTodayByLevel(sid);
+        var levels = new List<int>();
+        AddLevel(levels, solved, Difficulty.Easy, account.EasyPerDay);
+        AddLevel(levels, solved, Difficulty.Medium, account.MediumPerDay);
+        AddLevel(levels, solved, Difficulty.Hard, account.HardPerDay);
+        return levels;
+    }
+
+    private static int[] SubstituteLevels(int level) => level switch
+    {
+        Difficulty.Easy => [Difficulty.Easy, Difficulty.Medium, Difficulty.Hard],
+        Difficulty.Medium => [Difficulty.Medium, Difficulty.Easy, Difficulty.Hard],
+        Difficulty.Hard => [Difficulty.Hard, Difficulty.Medium, Difficulty.Easy],
+        _ => [Difficulty.Unset]
+    };
+
+    private static void AddLevel(List<int> levels, Dictionary<int, int> solved, int level, int quota)
+    {
+        if (quota > solved.GetValueOrDefault(level))
+            levels.Add(level);
+    }
+
+    private Dictionary<int, int> CountSolvedTodayByLevel(string sid)
+    {
+        var counts = new Dictionary<int, int>();
+        using var command = Command(
+            """
+            SELECT Problems.Level, COUNT(*)
+            FROM Solved
+            JOIN Problems ON Problems.Id = Solved.ProblemId
+            WHERE Solved.AccountSid = $sid AND Solved.SolvedOn = $day
+            GROUP BY Problems.Level
+            """);
+        Add(command, "$sid", sid);
+        Add(command, "$day", TodayKey());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            counts[reader.GetInt32(0)] = reader.GetInt32(1);
+        return counts;
+    }
+
+    private TaskView? PickUnsolved(string sid, AccountSettings account, int level)
     {
         using var command = Command(
             """
             SELECT Id, Statement, Hint FROM Problems
             WHERE DirectionKey = $direction AND Grade = $grade
               AND ($olympiad = '' OR OlympiadKey = $olympiad)
+              AND ($level = 0 OR Level = $level)
               AND NOT EXISTS (
                   SELECT 1 FROM Solved WHERE Solved.ProblemId = Problems.Id AND Solved.AccountSid = $sid)
+              AND NOT EXISTS (
+                  SELECT 1 FROM Skipped
+                  WHERE Skipped.ProblemId = Problems.Id AND Skipped.AccountSid = $sid AND Skipped.SkippedOn = $day)
             ORDER BY RANDOM()
             LIMIT 1
             """);
         Add(command, "$direction", TextKey.NameKey(account.Direction));
         Add(command, "$grade", account.Grade);
         Add(command, "$olympiad", TextKey.NameKey(account.Olympiad));
+        Add(command, "$level", level);
         Add(command, "$sid", sid);
+        Add(command, "$day", TodayKey());
         using var reader = command.ExecuteReader();
         if (!reader.Read())
-        {
-            _issued.Remove(sid);
             return null;
-        }
 
         var id = reader.GetInt64(0);
         _issued[sid] = id;
@@ -528,7 +636,49 @@ public sealed class GateCatalog : IDisposable
         };
     }
 
-    private SubmitResult Progress(string sid, AccountSettings? account, bool correct, bool missing, bool unlocked, TaskView? next)
+    private SubmitResult WrongAnswer(string sid, AccountSettings? account, ProblemRecord problem)
+    {
+        var limit = account?.WrongLimit ?? 0;
+        if (limit <= 0)
+            return Progress(sid, account, correct: false, missing: false, unlocked: false, next: null);
+
+        var wrong = AddWrongAttempt(sid, problem.Id);
+        if (wrong <= limit)
+            return Progress(sid, account, correct: false, missing: false, unlocked: false, next: null);
+
+        Execute(
+            "INSERT OR IGNORE INTO Skipped(AccountSid, ProblemId, SkippedOn) VALUES($sid, $id, $day)",
+            ("$sid", sid),
+            ("$id", problem.Id),
+            ("$day", TodayKey()));
+        _issued.Remove(sid);
+        var next = account == null ? null : IssueNext(sid, account, problem.Level);
+        var notice = next == null
+            ? "Слишком много неверных ответов. Другой задачи сейчас нет. Эта останется нерешённой и может попасться в другой день."
+            : "Слишком много неверных ответов. Задача сменилась. Пропущенная останется нерешённой и может попасться в другой день.";
+        return Progress(sid, account, correct: false, missing: false, unlocked: false, next: next, replaced: true, notice: notice);
+    }
+
+    private int AddWrongAttempt(string sid, long problemId)
+    {
+        Execute(
+            """
+            INSERT INTO Attempts(AccountSid, ProblemId, AttemptOn, WrongCount)
+            VALUES($sid, $id, $day, 1)
+            ON CONFLICT(AccountSid, ProblemId, AttemptOn) DO UPDATE SET WrongCount = WrongCount + 1
+            """,
+            ("$sid", sid),
+            ("$id", problemId),
+            ("$day", TodayKey()));
+        using var command = Command(
+            "SELECT WrongCount FROM Attempts WHERE AccountSid = $sid AND ProblemId = $id AND AttemptOn = $day");
+        Add(command, "$sid", sid);
+        Add(command, "$id", problemId);
+        Add(command, "$day", TodayKey());
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private SubmitResult Progress(string sid, AccountSettings? account, bool correct, bool missing, bool unlocked, TaskView? next, bool replaced = false, string notice = "")
     {
         var today = string.IsNullOrWhiteSpace(sid) ? 0 : CountToday(sid);
         return new SubmitResult
@@ -536,6 +686,8 @@ public sealed class GateCatalog : IDisposable
             Correct = correct,
             ProblemMissing = missing,
             Unlocked = unlocked || HasUnlock(sid),
+            Replaced = replaced,
+            Notice = notice,
             SolvedToday = today,
             DailyGoal = account?.DailyGoal ?? 0,
             Next = next
@@ -603,50 +755,42 @@ public sealed class GateCatalog : IDisposable
     private List<AccountSettings> ListAccountsCore()
     {
         var list = new List<AccountSettings>();
-        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow FROM Accounts ORDER BY Username");
+        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit FROM Accounts ORDER BY Username");
         using var reader = command.ExecuteReader();
         while (reader.Read())
-        {
-            list.Add(new AccountSettings
-            {
-                Sid = reader.GetString(0),
-                Username = reader.GetString(1),
-                LockEnabled = reader.GetInt32(2) != 0,
-                Grade = reader.GetInt32(3),
-                Direction = reader.GetString(4),
-                Olympiad = reader.GetString(5),
-                DailyGoal = reader.GetInt32(6),
-                WarnBelow = reader.GetInt32(7)
-            });
-        }
+            list.Add(ReadAccount(reader));
 
         return list;
     }
 
     private AccountSettings? FindAccount(string sid)
     {
-        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow FROM Accounts WHERE Sid = $sid");
+        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit FROM Accounts WHERE Sid = $sid");
         Add(command, "$sid", sid);
         using var reader = command.ExecuteReader();
-        if (!reader.Read())
-            return null;
-        return new AccountSettings
-        {
-            Sid = reader.GetString(0),
-            Username = reader.GetString(1),
-            LockEnabled = reader.GetInt32(2) != 0,
-            Grade = reader.GetInt32(3),
-            Direction = reader.GetString(4),
-            Olympiad = reader.GetString(5),
-            DailyGoal = reader.GetInt32(6),
-            WarnBelow = reader.GetInt32(7)
-        };
+        return reader.Read() ? ReadAccount(reader) : null;
     }
+
+    private static AccountSettings ReadAccount(SqliteDataReader reader) => new()
+    {
+        Sid = reader.GetString(0),
+        Username = reader.GetString(1),
+        LockEnabled = reader.GetInt32(2) != 0,
+        Grade = reader.GetInt32(3),
+        Direction = reader.GetString(4),
+        Olympiad = reader.GetString(5),
+        DailyGoal = reader.GetInt32(6),
+        WarnBelow = reader.GetInt32(7),
+        EasyPerDay = reader.GetInt32(8),
+        MediumPerDay = reader.GetInt32(9),
+        HardPerDay = reader.GetInt32(10),
+        WrongLimit = reader.GetInt32(11)
+    };
 
     private List<ProblemRecord> ListProblemsCore()
     {
         var list = new List<ProblemRecord>();
-        using var command = Command("SELECT Id, Statement, AnswersJson, Direction, Grade, Olympiad, Note, Hint, Solution FROM Problems ORDER BY Id DESC");
+        using var command = Command("SELECT Id, Statement, AnswersJson, Direction, Grade, Olympiad, Note, Hint, Solution, Level FROM Problems ORDER BY Id DESC");
         using var reader = command.ExecuteReader();
         while (reader.Read())
             list.Add(ReadProblem(reader));
@@ -655,7 +799,7 @@ public sealed class GateCatalog : IDisposable
 
     private ProblemRecord? FindProblem(long id)
     {
-        using var command = Command("SELECT Id, Statement, AnswersJson, Direction, Grade, Olympiad, Note, Hint, Solution FROM Problems WHERE Id = $id");
+        using var command = Command("SELECT Id, Statement, AnswersJson, Direction, Grade, Olympiad, Note, Hint, Solution, Level FROM Problems WHERE Id = $id");
         Add(command, "$id", id);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadProblem(reader) : null;
@@ -674,7 +818,8 @@ public sealed class GateCatalog : IDisposable
             Olympiad = reader.GetString(5),
             Note = reader.GetString(6),
             Hint = reader.GetString(7),
-            Solution = reader.GetString(8)
+            Solution = reader.GetString(8),
+            Level = reader.GetInt32(9)
         };
     }
 
@@ -729,7 +874,7 @@ public sealed class GateCatalog : IDisposable
             .ToList();
     }
 
-    private static void ValidateProblem(string statement, List<string> answers, string direction, int grade, string hint)
+    private static void ValidateProblem(string statement, List<string> answers, string direction, int grade, string hint, int level)
     {
         if (statement.Length == 0)
             throw new GateException("Введите условие.");
@@ -739,6 +884,8 @@ public sealed class GateCatalog : IDisposable
             throw new GateException("Укажите направление.");
         if (grade is < 1 or > 11)
             throw new GateException("Класс должен быть от 1 до 11.");
+        if (level is < Difficulty.Unset or > Difficulty.Hard)
+            throw new GateException("Уровень должен быть 1, 2 или 3.");
         if (AnswerMatch.Matches(hint, answers))
             throw new GateException("Подсказка не должна совпадать с ответом.");
     }
@@ -765,6 +912,10 @@ public sealed class GateCatalog : IDisposable
                 Direction TEXT NOT NULL,
                 Olympiad TEXT NOT NULL,
                 DailyGoal INTEGER NOT NULL,
+                EasyPerDay INTEGER NOT NULL DEFAULT 0,
+                MediumPerDay INTEGER NOT NULL DEFAULT 0,
+                HardPerDay INTEGER NOT NULL DEFAULT 0,
+                WrongLimit INTEGER NOT NULL DEFAULT 0,
                 WarnBelow INTEGER NOT NULL
             );
 
@@ -781,6 +932,7 @@ public sealed class GateCatalog : IDisposable
                 Note TEXT NOT NULL,
                 Hint TEXT NOT NULL DEFAULT '',
                 Solution TEXT NOT NULL DEFAULT '',
+                Level INTEGER NOT NULL DEFAULT 0,
                 CreatedAt TEXT NOT NULL
             );
 
@@ -801,9 +953,29 @@ public sealed class GateCatalog : IDisposable
                 Day TEXT NOT NULL,
                 PRIMARY KEY (AccountSid, Day)
             );
+
+            CREATE TABLE IF NOT EXISTS Skipped (
+                AccountSid TEXT NOT NULL,
+                ProblemId INTEGER NOT NULL,
+                SkippedOn TEXT NOT NULL,
+                PRIMARY KEY (AccountSid, ProblemId, SkippedOn)
+            );
+
+            CREATE TABLE IF NOT EXISTS Attempts (
+                AccountSid TEXT NOT NULL,
+                ProblemId INTEGER NOT NULL,
+                AttemptOn TEXT NOT NULL,
+                WrongCount INTEGER NOT NULL,
+                PRIMARY KEY (AccountSid, ProblemId, AttemptOn)
+            );
             """);
         EnsureColumn("Problems", "Hint", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn("Problems", "Solution", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("Problems", "Level", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "EasyPerDay", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "MediumPerDay", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "HardPerDay", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "WrongLimit", "INTEGER NOT NULL DEFAULT 0");
     }
 
     private void EnsureColumn(string table, string column, string definition)

@@ -146,6 +146,16 @@ public partial class LockWindow : Window
                 return;
             }
 
+            if (result.Replaced)
+            {
+                ShowTask(result.Next, result.Next?.Direction ?? DirectionText.Text, result.SolvedToday, result.DailyGoal);
+                if (result.Next == null)
+                    EmptyText.Text = result.Notice;
+                else
+                    ErrorText.Text = result.Notice;
+                return;
+            }
+
             if (!result.Correct)
             {
                 ErrorText.Text = "Неверно, попробуйте ещё раз.";
