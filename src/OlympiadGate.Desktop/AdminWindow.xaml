@@ -102,9 +102,20 @@
                                         <TextBox x:Name="HardBox"/>
                                     </StackPanel>
                                 </StackPanel>
-                                <TextBlock Text="Неверных ответов до смены задачи" Style="{StaticResource FieldLabel}"/>
-                                <TextBlock Text="Задача сменится, когда неверных ответов станет больше этого числа. 0 — не менять. Новая задача того же уровня, если такие ещё есть. Пропущенная остаётся нерешённой и может выпасть в другой день." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                <TextBlock Text="Неверных ответов до ограничения" Style="{StaticResource FieldLabel}"/>
+                                <TextBlock Text="Ограничение срабатывает, когда неверных ответов станет больше этого числа. 0 — не ограничивать." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
                                 <TextBox x:Name="WrongBox"/>
+                                <TextBlock Text="Что делать дальше" Style="{StaticResource FieldLabel}"/>
+                                <ComboBox x:Name="AnswerModeBox" SelectedIndex="0" SelectionChanged="AnswerModeBox_SelectionChanged">
+                                    <ComboBoxItem Content="Сменить задачу" Tag="0"/>
+                                    <ComboBoxItem Content="Закрыть ввод до PIN" Tag="1"/>
+                                </ComboBox>
+                                <TextBlock Text="«Сменить задачу» выдаёт другую нерешённую задачу того же уровня. Пропущенная остаётся нерешённой и может выпасть в другой день. «Закрыть ввод до PIN» оставляет ту же задачу и не проверяет новые ответы, пока на экране ученика не введён PIN." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <StackPanel x:Name="PinPanel" Visibility="Collapsed">
+                                    <TextBlock Text="PIN администратора" Style="{StaticResource FieldLabel}"/>
+                                    <TextBlock x:Name="PinStateText" Text="4–8 цифр. Его вводит администратор на экране ученика." Foreground="#5E6A66" FontSize="12" TextWrapping="Wrap" Margin="0,0,0,4"/>
+                                    <PasswordBox x:Name="PinBox" MaxLength="8" FontSize="14" Padding="8,6"/>
+                                </StackPanel>
                                 <TextBlock Text="Предупредить, когда нерешённых меньше. 0 — две дневные нормы" Style="{StaticResource FieldLabel}"/>
                                 <TextBox x:Name="WarnBox"/>
                                 <TextBlock x:Name="StockText" Margin="0,14,0,0" TextWrapping="Wrap"/>

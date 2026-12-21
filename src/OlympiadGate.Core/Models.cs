@@ -13,6 +13,9 @@ public sealed class AccountSettings
     public int MediumPerDay { get; set; }
     public int HardPerDay { get; set; }
     public int WrongLimit { get; set; }
+    public int AnswerMode { get; set; }
+    public bool PinSet { get; set; }
+    public string NewPin { get; set; } = "";
     public int WarnBelow { get; set; }
     public bool IsAdministrator { get; set; }
     public int Remaining { get; set; }
@@ -61,6 +64,7 @@ public sealed class TaskView
     public string Direction { get; set; } = "";
     public int SolvedToday { get; set; }
     public int DailyGoal { get; set; }
+    public bool NeedsPin { get; set; }
 }
 
 public sealed class LockSnapshot
@@ -80,6 +84,7 @@ public sealed class SubmitResult
     public bool ProblemMissing { get; set; }
     public bool Unlocked { get; set; }
     public bool Replaced { get; set; }
+    public bool NeedsPin { get; set; }
     public string Notice { get; set; } = "";
     public int SolvedToday { get; set; }
     public int DailyGoal { get; set; }
@@ -191,6 +196,25 @@ public sealed class SubmitRequest
 {
     public long ProblemId { get; set; }
     public string Answer { get; set; } = "";
+}
+
+public sealed class PinRequest
+{
+    public long ProblemId { get; set; }
+    public string Pin { get; set; } = "";
+}
+
+public sealed class PinResult
+{
+    public bool Released { get; set; }
+    public string Notice { get; set; } = "";
+}
+
+public static class AnswerModes
+{
+    public const int Replace = 0;
+    public const int Pin = 1;
+    public const string HeldNotice = "Слишком много неверных ответов. Ввод закрыт до PIN администратора. Задача не меняется.";
 }
 
 public sealed class SidRequest

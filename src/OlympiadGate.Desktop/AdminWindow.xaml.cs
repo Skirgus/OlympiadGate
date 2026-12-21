@@ -158,6 +158,12 @@ public partial class AdminWindow : Window
         MediumBox.Text = account.MediumPerDay.ToString();
         HardBox.Text = account.HardPerDay.ToString();
         WrongBox.Text = account.WrongLimit.ToString();
+        SelectAnswerMode(account.AnswerMode);
+        PinPanel.Visibility = account.AnswerMode == AnswerModes.Pin ? Visibility.Visible : Visibility.Collapsed;
+        PinBox.Password = "";
+        PinStateText.Text = account.PinSet
+            ? "PIN уже задан. Новый заменит его. Пустое поле оставляет прежний."
+            : "4–8 цифр. Пока PIN не задан, режим «закрыть ввод» сохранить нельзя.";
         WarnBox.Text = account.WarnBelow.ToString();
         StockText.Text = string.IsNullOrWhiteSpace(account.Direction)
             ? ""
@@ -247,6 +253,8 @@ public partial class AdminWindow : Window
                 MediumPerDay = medium,
                 HardPerDay = hard,
                 WrongLimit = wrong,
+                AnswerMode = SelectedAnswerMode(),
+                NewPin = PinBox.Password.Trim(),
                 WarnBelow = warn
             });
             await ReloadAsync();
@@ -525,6 +533,33 @@ public partial class AdminWindow : Window
         using var reader = new StreamReader(stream);
         GuideRenderer.Fill(HelpHost, reader.ReadToEnd());
     }
+
+    private void AnswerModeBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (PinPanel == null)
+            return;
+        PinPanel.Visibility = SelectedAnswerMode() == AnswerModes.Pin ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void SelectAnswerMode(int mode)
+    {
+        foreach (var item in AnswerModeBox.Items)
+        {
+            if (item is ComboBoxItem combo && combo.Tag is string tag && tag == mode.ToString(CultureInfo.InvariantCulture))
+            {
+                AnswerModeBox.SelectedItem = combo;
+                return;
+            }
+        }
+
+        AnswerModeBox.SelectedIndex = 0;
+    }
+
+    private int SelectedAnswerMode() =>
+        AnswerModeBox.SelectedItem is ComboBoxItem { Tag: string tag } &&
+        int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out var mode)
+            ? mode
+            : AnswerModes.Replace;
 
     private void SelectLevel(int level)
     {

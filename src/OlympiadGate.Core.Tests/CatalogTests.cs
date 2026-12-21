@@ -436,6 +436,8 @@ public sealed class CatalogTests : IDisposable
         Assert.Equal(0, account.MediumPerDay);
         Assert.Equal(0, account.HardPerDay);
         Assert.Equal(0, account.WrongLimit);
+        Assert.Equal(AnswerModes.Replace, account.AnswerMode);
+        Assert.False(account.PinSet);
     }
 
     [Fact]
@@ -465,6 +467,138 @@ public sealed class CatalogTests : IDisposable
 
         _now = _now.AddDays(1);
         Assert.Equal(first.Id, catalog.NextProblem("S-1")!.Id);
+    }
+
+    [Fact]
+    public void Pin_mode_keeps_the_task_and_stops_checking_answers_until_the_pin()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin, pin: "2580"));
+        catalog.SaveProblem(Problem("Одна задача", ["42"], "Математика", level: Difficulty.Easy));
+        var saved = catalog.ListAccounts().Single();
+        Assert.True(saved.PinSet);
+        Assert.Equal("", saved.NewPin);
+
+        var task = catalog.NextProblem("S-1")!;
+        catalog.SaveProblem(Problem("Другая задача", ["7"], "Математика", level: Difficulty.Easy));
+        Assert.False(task.NeedsPin);
+        Assert.Equal("Одна задача", task.Statement);
+        Assert.False(catalog.Submit("S-1", task.Id, "нет").NeedsPin);
+        Assert.False(catalog.Submit("S-1", task.Id, "нет").NeedsPin);
+
+        var locked = catalog.Submit("S-1", task.Id, "нет");
+        Assert.True(locked.NeedsPin);
+        Assert.False(locked.Correct);
+        Assert.False(locked.Replaced);
+        Assert.Null(locked.Next);
+        Assert.Contains("PIN", locked.Notice);
+
+        var guessed = catalog.Submit("S-1", task.Id, "42");
+        Assert.False(guessed.Correct);
+        Assert.True(guessed.NeedsPin);
+        Assert.False(guessed.Unlocked);
+        Assert.Equal(0, guessed.SolvedToday);
+        var again = catalog.NextProblem("S-1")!;
+        Assert.Equal(task.Id, again.Id);
+        Assert.True(again.NeedsPin);
+        Assert.Equal("Одна задача", again.Statement);
+
+        var bad = catalog.ReleasePin("S-1", task.Id, "0000");
+        Assert.False(bad.Released);
+        Assert.Contains("Неверный", bad.Notice);
+        Assert.False(catalog.Submit("S-1", task.Id, "42").Correct);
+
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin));
+        var good = catalog.ReleasePin("S-1", task.Id, "2580");
+        Assert.True(good.Released);
+
+        var solved = catalog.Submit("S-1", task.Id, "42");
+        Assert.True(solved.Correct);
+        Assert.True(solved.Unlocked);
+        Assert.False(solved.NeedsPin);
+    }
+
+    [Fact]
+    public void Pin_mode_still_accepts_a_correct_answer_before_the_limit()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin, pin: "1234"));
+        catalog.SaveProblem(Problem("Одна", ["42"], "Математика"));
+        var task = catalog.NextProblem("S-1")!;
+        var wrong = catalog.Submit("S-1", task.Id, "нет");
+        Assert.False(wrong.NeedsPin);
+        var right = catalog.Submit("S-1", task.Id, "42");
+        Assert.True(right.Correct);
+        Assert.False(right.NeedsPin);
+        Assert.True(right.Unlocked);
+    }
+
+    [Fact]
+    public void Locked_task_stays_locked_after_the_catalog_reopens()
+    {
+        long id;
+        using (var catalog = Open())
+        {
+            catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 1, answerMode: AnswerModes.Pin, pin: "1234"));
+            catalog.SaveProblem(Problem("Одна задача", ["42"], "Математика"));
+            catalog.SaveProblem(Problem("Другая задача", ["7"], "Математика"));
+            var task = catalog.NextProblem("S-1")!;
+            id = task.Id;
+            catalog.Submit("S-1", id, "нет");
+            Assert.True(catalog.Submit("S-1", id, "нет").NeedsPin);
+        }
+
+        using var reopened = Open();
+        var held = reopened.NextProblem("S-1")!;
+        Assert.Equal(id, held.Id);
+        Assert.True(held.NeedsPin);
+        var guessed = reopened.Submit("S-1", id, "42");
+        Assert.False(guessed.Correct);
+        Assert.True(guessed.NeedsPin);
+        Assert.Equal(id, reopened.NextProblem("S-1")!.Id);
+    }
+
+    [Fact]
+    public void Too_many_wrong_pins_wait_before_the_next_try()
+    {
+        using var catalog = Open();
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 1, answerMode: AnswerModes.Pin, pin: "2580"));
+        catalog.SaveProblem(Problem("Одна задача", ["42"], "Математика"));
+        var task = catalog.NextProblem("S-1")!;
+        catalog.Submit("S-1", task.Id, "нет");
+        Assert.True(catalog.Submit("S-1", task.Id, "нет").NeedsPin);
+
+        for (var attempt = 0; attempt < 5; attempt++)
+            Assert.Contains("Неверный", catalog.ReleasePin("S-1", task.Id, "0000").Notice);
+
+        var blocked = catalog.ReleasePin("S-1", task.Id, "2580");
+        Assert.False(blocked.Released);
+        Assert.Contains("Подождите", blocked.Notice);
+        Assert.False(catalog.Submit("S-1", task.Id, "42").Correct);
+
+        _now = _now.AddMinutes(10);
+        Assert.True(catalog.ReleasePin("S-1", task.Id, "2580").Released);
+        Assert.True(catalog.Submit("S-1", task.Id, "42").Correct);
+    }
+
+    [Fact]
+    public void Pin_mode_requires_a_digit_pin_and_keeps_the_saved_one()
+    {
+        using var catalog = Open();
+        var missing = Assert.Throws<GateException>(() =>
+            catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin)));
+        Assert.Contains("PIN", missing.Message);
+
+        var letters = Assert.Throws<GateException>(() =>
+            catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin, pin: "12ab")));
+        Assert.Contains("PIN", letters.Message);
+
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 2, answerMode: AnswerModes.Pin, pin: "1234"));
+        catalog.SaveAccount(Account("S-1", "Ученик", "Математика", goal: 1, wrongLimit: 3, answerMode: AnswerModes.Pin));
+        var saved = catalog.ListAccounts().Single();
+        Assert.Equal(3, saved.WrongLimit);
+        Assert.True(saved.PinSet);
+        Assert.Equal(AnswerModes.Pin, saved.AnswerMode);
     }
 
     [Fact]
@@ -525,7 +659,7 @@ public sealed class CatalogTests : IDisposable
 
     private GateCatalog Open() => new(_database, () => _now);
 
-    private static AccountSettings Account(string sid, string name, string direction, int goal, int easy = 0, int medium = 0, int hard = 0, int wrongLimit = 0) => new()
+    private static AccountSettings Account(string sid, string name, string direction, int goal, int easy = 0, int medium = 0, int hard = 0, int wrongLimit = 0, int answerMode = 0, string pin = "") => new()
     {
         Sid = sid,
         Username = name,
@@ -536,7 +670,9 @@ public sealed class CatalogTests : IDisposable
         EasyPerDay = easy,
         MediumPerDay = medium,
         HardPerDay = hard,
-        WrongLimit = wrongLimit
+        WrongLimit = wrongLimit,
+        AnswerMode = answerMode,
+        NewPin = pin
     };
 
     private static SaveProblemRequest Problem(string statement, IEnumerable<string> answers, string direction, int level = 0) => new()

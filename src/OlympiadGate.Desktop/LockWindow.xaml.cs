@@ -16,6 +16,7 @@ public partial class LockWindow : Window
     private TaskView? _current;
     private bool _allowClose;
     private bool _busy;
+    private bool _needsPin;
 
     public LockWindow()
     {
@@ -90,6 +91,17 @@ public partial class LockWindow : Window
         }
     }
 
+    private async void PinButton_Click(object sender, RoutedEventArgs e) => await ReleaseAsync();
+
+    private async void PinBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            await ReleaseAsync();
+        }
+    }
+
     private async Task RefreshAsync()
     {
         if (_busy)
@@ -120,7 +132,7 @@ public partial class LockWindow : Window
 
     private async Task SubmitAsync()
     {
-        if (_busy || _current == null)
+        if (_busy || _current == null || _needsPin)
             return;
         _busy = true;
         SubmitButton.IsEnabled = false;
@@ -143,6 +155,12 @@ public partial class LockWindow : Window
             {
                 _current = null;
                 await RefreshAsync();
+                return;
+            }
+
+            if (result.NeedsPin)
+            {
+                ShowHold(result.Notice);
                 return;
             }
 
@@ -174,7 +192,52 @@ public partial class LockWindow : Window
         finally
         {
             _busy = false;
-            SubmitButton.IsEnabled = true;
+            SubmitButton.IsEnabled = !_needsPin;
+        }
+    }
+
+    private async Task ReleaseAsync()
+    {
+        if (_busy || _current == null || !_needsPin)
+            return;
+        if (PinBox.Password.Length == 0)
+        {
+            PinError.Text = "Введите PIN.";
+            return;
+        }
+
+        _busy = true;
+        PinButton.IsEnabled = false;
+        try
+        {
+            var result = await _client.CallAsync<PinResult>("releasePin", new PinRequest
+            {
+                ProblemId = _current.Id,
+                Pin = PinBox.Password
+            });
+            if (result is { Released: true })
+            {
+                ShowAnswerEntry();
+                AnswerBox.Text = "";
+                ErrorText.Text = "";
+                HintText.Text = string.IsNullOrWhiteSpace(result.Notice)
+                    ? "Введите ответ и нажмите «Проверить»."
+                    : result.Notice;
+                AnswerBox.Focus();
+                return;
+            }
+
+            PinError.Text = string.IsNullOrWhiteSpace(result?.Notice) ? "Неверный PIN." : result.Notice;
+            PinBox.Focus();
+        }
+        catch (Exception ex)
+        {
+            PinError.Text = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            PinButton.IsEnabled = true;
         }
     }
 
@@ -184,6 +247,7 @@ public partial class LockWindow : Window
         _current = task;
         if (task == null)
         {
+            _needsPin = false;
             TaskPanel.Visibility = Visibility.Collapsed;
             EmptyText.Visibility = Visibility.Visible;
             EmptyText.Text = string.IsNullOrWhiteSpace(direction)
@@ -203,7 +267,36 @@ public partial class LockWindow : Window
         HintPanel.Visibility = Visibility.Collapsed;
         AnswerBox.Text = "";
         ErrorText.Text = "";
+        HintText.Text = "Введите ответ и нажмите «Проверить».";
+        if (task.NeedsPin)
+        {
+            ShowHold(AnswerModes.HeldNotice);
+            return;
+        }
+
+        ShowAnswerEntry();
         AnswerBox.Focus();
+    }
+
+    private void ShowHold(string notice)
+    {
+        _needsPin = true;
+        AnswerPanel.Visibility = Visibility.Collapsed;
+        PinPanel.Visibility = Visibility.Visible;
+        SubmitButton.IsEnabled = false;
+        if (!string.IsNullOrWhiteSpace(notice))
+            PinNotice.Text = notice;
+        PinError.Text = "";
+        PinBox.Focus();
+    }
+
+    private void ShowAnswerEntry()
+    {
+        _needsPin = false;
+        PinPanel.Visibility = Visibility.Collapsed;
+        AnswerPanel.Visibility = Visibility.Visible;
+        SubmitButton.IsEnabled = true;
+        PinBox.Clear();
     }
 
     private void ShowProgress(string direction, int solved, int goal)

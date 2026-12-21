@@ -63,6 +63,7 @@ public sealed class GateEndpoints
                 "lockSnapshot" => Json(Snapshot(client)),
                 "nextProblem" => Json(Next(client)),
                 "submitAnswer" => Json(Submit(payload, client)),
+                "releasePin" => Json(ReleasePin(payload, client)),
                 _ => throw new GateException("Неизвестная команда.")
             };
         }
@@ -143,6 +144,14 @@ public sealed class GateEndpoints
         if (result.Unlocked)
             LockPolicies.Clear(client.Sid);
         return result;
+    }
+
+    private PinResult ReleasePin(JsonElement payload, ClientContext client)
+    {
+        if (LocalAccounts.IsAdministrator(client.Sid))
+            return new PinResult { Released = true, Notice = "Можно отвечать снова." };
+        var request = Read<PinRequest>(payload);
+        return _catalog.ReleasePin(client.Sid, request.ProblemId, request.Pin);
     }
 
     private static T Admin<T>(ClientContext client, Func<T> action)

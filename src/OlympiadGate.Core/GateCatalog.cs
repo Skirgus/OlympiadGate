@@ -56,8 +56,23 @@ public sealed class GateCatalog : IDisposable
                 throw new GateException("Лёгких, средних и тяжёлых вместе должно быть столько, сколько задач в день.");
             if (account.WrongLimit is < 0 or > 30)
                 throw new GateException("Число неверных ответов должно быть от 0 до 30.");
+            if (account.AnswerMode is not (AnswerModes.Replace or AnswerModes.Pin))
+                throw new GateException("Режим ответов задан неверно.");
             if (account.WarnBelow is < 0 or > 500)
                 throw new GateException("Порог предупреждения должен быть от 0 до 500.");
+
+            var newPin = account.NewPin.Trim();
+            var pinHash = "";
+            var pinSalt = "";
+            if (newPin.Length > 0)
+            {
+                if (newPin.Length is < 4 or > 8 || newPin.Any(ch => ch is < '0' or > '9'))
+                    throw new GateException("PIN администратора — от 4 до 8 цифр.");
+                (pinHash, pinSalt) = PinSecret.Create(newPin);
+            }
+
+            if (account.AnswerMode == AnswerModes.Pin && pinHash.Length == 0 && !HasPin(account.Sid))
+                throw new GateException("Для режима «закрыть ввод» задайте PIN администратора.");
 
             var direction = TextKey.Collapse(account.Direction);
             var olympiad = TextKey.Collapse(account.Olympiad);
@@ -70,8 +85,8 @@ public sealed class GateCatalog : IDisposable
 
             Execute(
                 """
-                INSERT INTO Accounts(Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit, WarnBelow)
-                VALUES($sid, $username, $lock, $grade, $direction, $olympiad, $goal, $easy, $medium, $hard, $wrong, $warn)
+                INSERT INTO Accounts(Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit, WarnBelow, AnswerMode, PinHash, PinSalt)
+                VALUES($sid, $username, $lock, $grade, $direction, $olympiad, $goal, $easy, $medium, $hard, $wrong, $warn, $mode, $pinHash, $pinSalt)
                 ON CONFLICT(Sid) DO UPDATE SET
                     Username = excluded.Username,
                     LockEnabled = excluded.LockEnabled,
@@ -83,7 +98,10 @@ public sealed class GateCatalog : IDisposable
                     MediumPerDay = excluded.MediumPerDay,
                     HardPerDay = excluded.HardPerDay,
                     WrongLimit = excluded.WrongLimit,
-                    WarnBelow = excluded.WarnBelow
+                    WarnBelow = excluded.WarnBelow,
+                    AnswerMode = excluded.AnswerMode,
+                    PinHash = CASE WHEN excluded.PinHash = '' THEN Accounts.PinHash ELSE excluded.PinHash END,
+                    PinSalt = CASE WHEN excluded.PinHash = '' THEN Accounts.PinSalt ELSE excluded.PinSalt END
                 """,
                 ("$sid", account.Sid.Trim()),
                 ("$username", string.IsNullOrWhiteSpace(account.Username) ? account.Sid.Trim() : account.Username.Trim()),
@@ -96,7 +114,10 @@ public sealed class GateCatalog : IDisposable
                 ("$medium", account.MediumPerDay),
                 ("$hard", account.HardPerDay),
                 ("$wrong", account.WrongLimit),
-                ("$warn", account.WarnBelow));
+                ("$warn", account.WarnBelow),
+                ("$mode", account.AnswerMode),
+                ("$pinHash", pinHash),
+                ("$pinSalt", pinSalt));
         }
     }
 
@@ -299,6 +320,9 @@ public sealed class GateCatalog : IDisposable
                 return Progress(sid, account, correct: false, missing: true, unlocked: false, next: null);
             }
 
+            if (account?.AnswerMode == AnswerModes.Pin && IsOverLimit(sid, problemId, account.WrongLimit))
+                return Held(sid, account);
+
             if (!AnswerMatch.Matches(answer, problem.Answers))
                 return WrongAnswer(sid, account, problem);
 
@@ -319,6 +343,39 @@ public sealed class GateCatalog : IDisposable
             if (!unlocked && account != null)
                 next = IssueNext(sid, account);
             return Progress(sid, account, correct: true, missing: false, unlocked: unlocked, next: next);
+        }
+    }
+
+    public PinResult ReleasePin(string sid, long problemId, string pin)
+    {
+        lock (_gate)
+        {
+            var account = FindAccount(sid);
+            if (account == null || account.AnswerMode != AnswerModes.Pin || account.WrongLimit <= 0)
+                return new PinResult { Released = true, Notice = "Можно отвечать снова." };
+
+            if (!_issued.TryGetValue(sid, out var issued) || issued != problemId)
+                return new PinResult { Notice = "Ввод не закрыт." };
+
+            if (!IsOverLimit(sid, problemId, account.WrongLimit))
+                return new PinResult { Released = true, Notice = "Можно отвечать снова." };
+
+            if (PinCoolingDown(sid, out var wait))
+                return new PinResult { Notice = wait };
+
+            if (!PinMatches(sid, pin.Trim()))
+            {
+                NotePinFailure(sid);
+                return new PinResult { Notice = "Неверный PIN." };
+            }
+
+            Execute("DELETE FROM PinGuard WHERE AccountSid = $sid", ("$sid", sid));
+            Execute(
+                "UPDATE Attempts SET WrongCount = 0 WHERE AccountSid = $sid AND ProblemId = $id AND AttemptOn = $day",
+                ("$sid", sid),
+                ("$id", problemId),
+                ("$day", TodayKey()));
+            return new PinResult { Released = true, Notice = "Можно отвечать снова." };
         }
     }
 
@@ -367,6 +424,7 @@ public sealed class GateCatalog : IDisposable
                 Execute("DELETE FROM Attempts WHERE AccountSid = $sid", ("$sid", sid));
             }
 
+            Execute("DELETE FROM PinGuard WHERE AccountSid = $sid", ("$sid", sid));
             _issued.Remove(sid);
             return removed;
         }
@@ -524,6 +582,13 @@ public sealed class GateCatalog : IDisposable
 
     private TaskView? IssueNext(string sid, AccountSettings account, int preferredLevel = 0)
     {
+        if (account.AnswerMode == AnswerModes.Pin)
+        {
+            var held = FindHeld(sid, account);
+            if (held != null)
+                return held;
+        }
+
         if (preferredLevel is >= Difficulty.Easy and <= Difficulty.Hard)
         {
             foreach (var attempt in SubstituteLevels(preferredLevel))
@@ -597,6 +662,51 @@ public sealed class GateCatalog : IDisposable
         return counts;
     }
 
+    private TaskView? FindHeld(string sid, AccountSettings account)
+    {
+        if (account.WrongLimit <= 0)
+            return null;
+
+        using var command = Command(
+            """
+            SELECT Problems.Id, Problems.Statement, Problems.Hint
+            FROM Attempts
+            JOIN Problems ON Problems.Id = Attempts.ProblemId
+            WHERE Attempts.AccountSid = $sid AND Attempts.AttemptOn = $day AND Attempts.WrongCount > $limit
+              AND Problems.DirectionKey = $direction AND Problems.Grade = $grade
+              AND ($olympiad = '' OR Problems.OlympiadKey = $olympiad)
+              AND NOT EXISTS (
+                  SELECT 1 FROM Solved WHERE Solved.ProblemId = Problems.Id AND Solved.AccountSid = $sid)
+              AND NOT EXISTS (
+                  SELECT 1 FROM Skipped
+                  WHERE Skipped.ProblemId = Problems.Id AND Skipped.AccountSid = $sid AND Skipped.SkippedOn = $day)
+            ORDER BY Attempts.WrongCount DESC, Problems.Id
+            LIMIT 1
+            """);
+        Add(command, "$sid", sid);
+        Add(command, "$day", TodayKey());
+        Add(command, "$limit", account.WrongLimit);
+        Add(command, "$direction", TextKey.NameKey(account.Direction));
+        Add(command, "$grade", account.Grade);
+        Add(command, "$olympiad", TextKey.NameKey(account.Olympiad));
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return null;
+
+        var id = reader.GetInt64(0);
+        _issued[sid] = id;
+        return new TaskView
+        {
+            Id = id,
+            Statement = reader.GetString(1),
+            Hint = reader.GetString(2),
+            Direction = account.Direction,
+            SolvedToday = CountToday(sid),
+            DailyGoal = account.DailyGoal,
+            NeedsPin = true
+        };
+    }
+
     private TaskView? PickUnsolved(string sid, AccountSettings account, int level)
     {
         using var command = Command(
@@ -646,6 +756,9 @@ public sealed class GateCatalog : IDisposable
         if (wrong <= limit)
             return Progress(sid, account, correct: false, missing: false, unlocked: false, next: null);
 
+        if (account?.AnswerMode == AnswerModes.Pin)
+            return Held(sid, account);
+
         Execute(
             "INSERT OR IGNORE INTO Skipped(AccountSid, ProblemId, SkippedOn) VALUES($sid, $id, $day)",
             ("$sid", sid),
@@ -657,6 +770,89 @@ public sealed class GateCatalog : IDisposable
             ? "Слишком много неверных ответов. Другой задачи сейчас нет. Эта останется нерешённой и может попасться в другой день."
             : "Слишком много неверных ответов. Задача сменилась. Пропущенная останется нерешённой и может попасться в другой день.";
         return Progress(sid, account, correct: false, missing: false, unlocked: false, next: next, replaced: true, notice: notice);
+    }
+
+    private SubmitResult Held(string sid, AccountSettings? account) =>
+        Progress(sid, account, correct: false, missing: false, unlocked: false, next: null, notice: AnswerModes.HeldNotice, needsPin: true);
+
+    private bool IsOverLimit(string sid, long problemId, int limit) =>
+        limit > 0 && WrongCount(sid, problemId) > limit;
+
+    private int WrongCount(string sid, long problemId)
+    {
+        using var command = Command(
+            "SELECT WrongCount FROM Attempts WHERE AccountSid = $sid AND ProblemId = $id AND AttemptOn = $day");
+        Add(command, "$sid", sid);
+        Add(command, "$id", problemId);
+        Add(command, "$day", TodayKey());
+        var value = command.ExecuteScalar();
+        return value == null || value is DBNull ? 0 : Convert.ToInt32(value, CultureInfo.InvariantCulture);
+    }
+
+    private bool HasPin(string sid)
+    {
+        using var command = Command("SELECT PinHash FROM Accounts WHERE Sid = $sid");
+        Add(command, "$sid", sid.Trim());
+        var value = command.ExecuteScalar() as string;
+        return !string.IsNullOrEmpty(value);
+    }
+
+    private bool PinMatches(string sid, string pin)
+    {
+        using var command = Command("SELECT PinHash, PinSalt FROM Accounts WHERE Sid = $sid");
+        Add(command, "$sid", sid);
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return false;
+        return PinSecret.Verify(pin, reader.GetString(0), reader.GetString(1));
+    }
+
+    private bool PinCoolingDown(string sid, out string notice)
+    {
+        notice = "";
+        using var command = Command("SELECT WaitUntil FROM PinGuard WHERE AccountSid = $sid");
+        Add(command, "$sid", sid);
+        var value = command.ExecuteScalar() as string;
+        if (string.IsNullOrEmpty(value))
+            return false;
+        if (!DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var until))
+            return false;
+        if (until <= _now())
+            return false;
+
+        var minutes = Math.Max(1, (int)Math.Ceiling((until - _now()).TotalMinutes));
+        notice = $"Слишком много неверных PIN. Подождите {minutes} мин.";
+        return true;
+    }
+
+    private void NotePinFailure(string sid)
+    {
+        const int tries = 5;
+        var failures = 1;
+        var wait = "";
+        using (var command = Command("SELECT Failures FROM PinGuard WHERE AccountSid = $sid"))
+        {
+            Add(command, "$sid", sid);
+            var value = command.ExecuteScalar();
+            if (value != null && value is not DBNull)
+                failures = Convert.ToInt32(value, CultureInfo.InvariantCulture) + 1;
+        }
+
+        if (failures >= tries)
+        {
+            failures = 0;
+            wait = _now().AddMinutes(10).ToString("o", CultureInfo.InvariantCulture);
+        }
+
+        Execute(
+            """
+            INSERT INTO PinGuard(AccountSid, Failures, WaitUntil)
+            VALUES($sid, $failures, $wait)
+            ON CONFLICT(AccountSid) DO UPDATE SET Failures = $failures, WaitUntil = $wait
+            """,
+            ("$sid", sid),
+            ("$failures", failures),
+            ("$wait", wait));
     }
 
     private int AddWrongAttempt(string sid, long problemId)
@@ -678,7 +874,7 @@ public sealed class GateCatalog : IDisposable
         return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
-    private SubmitResult Progress(string sid, AccountSettings? account, bool correct, bool missing, bool unlocked, TaskView? next, bool replaced = false, string notice = "")
+    private SubmitResult Progress(string sid, AccountSettings? account, bool correct, bool missing, bool unlocked, TaskView? next, bool replaced = false, string notice = "", bool needsPin = false)
     {
         var today = string.IsNullOrWhiteSpace(sid) ? 0 : CountToday(sid);
         return new SubmitResult
@@ -687,6 +883,7 @@ public sealed class GateCatalog : IDisposable
             ProblemMissing = missing,
             Unlocked = unlocked || HasUnlock(sid),
             Replaced = replaced,
+            NeedsPin = needsPin,
             Notice = notice,
             SolvedToday = today,
             DailyGoal = account?.DailyGoal ?? 0,
@@ -755,7 +952,7 @@ public sealed class GateCatalog : IDisposable
     private List<AccountSettings> ListAccountsCore()
     {
         var list = new List<AccountSettings>();
-        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit FROM Accounts ORDER BY Username");
+        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit, AnswerMode, PinHash FROM Accounts ORDER BY Username");
         using var reader = command.ExecuteReader();
         while (reader.Read())
             list.Add(ReadAccount(reader));
@@ -765,7 +962,7 @@ public sealed class GateCatalog : IDisposable
 
     private AccountSettings? FindAccount(string sid)
     {
-        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit FROM Accounts WHERE Sid = $sid");
+        using var command = Command("SELECT Sid, Username, LockEnabled, Grade, Direction, Olympiad, DailyGoal, WarnBelow, EasyPerDay, MediumPerDay, HardPerDay, WrongLimit, AnswerMode, PinHash FROM Accounts WHERE Sid = $sid");
         Add(command, "$sid", sid);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadAccount(reader) : null;
@@ -784,7 +981,9 @@ public sealed class GateCatalog : IDisposable
         EasyPerDay = reader.GetInt32(8),
         MediumPerDay = reader.GetInt32(9),
         HardPerDay = reader.GetInt32(10),
-        WrongLimit = reader.GetInt32(11)
+        WrongLimit = reader.GetInt32(11),
+        AnswerMode = reader.GetInt32(12),
+        PinSet = reader.GetString(13).Length > 0
     };
 
     private List<ProblemRecord> ListProblemsCore()
@@ -916,7 +1115,10 @@ public sealed class GateCatalog : IDisposable
                 MediumPerDay INTEGER NOT NULL DEFAULT 0,
                 HardPerDay INTEGER NOT NULL DEFAULT 0,
                 WrongLimit INTEGER NOT NULL DEFAULT 0,
-                WarnBelow INTEGER NOT NULL
+                WarnBelow INTEGER NOT NULL,
+                AnswerMode INTEGER NOT NULL DEFAULT 0,
+                PinHash TEXT NOT NULL DEFAULT '',
+                PinSalt TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS Problems (
@@ -968,6 +1170,12 @@ public sealed class GateCatalog : IDisposable
                 WrongCount INTEGER NOT NULL,
                 PRIMARY KEY (AccountSid, ProblemId, AttemptOn)
             );
+
+            CREATE TABLE IF NOT EXISTS PinGuard (
+                AccountSid TEXT PRIMARY KEY,
+                Failures INTEGER NOT NULL,
+                WaitUntil TEXT NOT NULL
+            );
             """);
         EnsureColumn("Problems", "Hint", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn("Problems", "Solution", "TEXT NOT NULL DEFAULT ''");
@@ -976,6 +1184,9 @@ public sealed class GateCatalog : IDisposable
         EnsureColumn("Accounts", "MediumPerDay", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("Accounts", "HardPerDay", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn("Accounts", "WrongLimit", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "AnswerMode", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn("Accounts", "PinHash", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn("Accounts", "PinSalt", "TEXT NOT NULL DEFAULT ''");
     }
 
     private void EnsureColumn(string table, string column, string definition)
